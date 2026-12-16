@@ -7,7 +7,7 @@
         "snowflakes",
         "UUID"
     ],
-    "license": "MIT",
+    "license": "Apache-2.0",
     "authors": [
         {
             "name": "Yang Sheng Han",

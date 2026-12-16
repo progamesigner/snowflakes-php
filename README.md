@@ -56,4 +56,4 @@ You should use NTP to keep your system clock accurate. Snowflakes holds requests
  5. Submit a **Pull request** so that I can review your changes
 
 ## License
-[MIT](LICENSE) © Yang Sheng Han
+[Apache License 2.0](LICENSE) © Yang Sheng Han
