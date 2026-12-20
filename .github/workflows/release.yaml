@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+    - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  verify:
+    if: ${{ !github.event.deleted }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Validate version and tag
+      run: |
+        test "$(wc -l < VERSION)" -eq 1
+        number='(0|[1-9][0-9]*)'
+        part="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+        pattern="^$number[.]$number[.]$number(-$part([.]$part)*)?"
+        build='[0-9A-Za-z-]+'
+        pattern+="([+]$build([.]$build)*)?$"
+        version=$(cat VERSION)
+        [[ $version =~ $pattern ]] || { echo "Invalid product version"; exit 1; }
+        test "$GITHUB_REF_NAME" = "v$version"
+    - name: Require successful main checks for this commit
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/checks.yaml/runs"
+        gh api "$endpoint?branch=main&event=push&head_sha=$GITHUB_SHA&status=success" --jq '.total_count > 0' | grep -qx true
+
+  release:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Build package
+      run: |
+        git archive --format=zip -o snowflakes.zip HEAD VERSION composer.json src README.md LICENSE
+    - name: Publish GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag=$GITHUB_REF_NAME
+        verify_tag() {
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)" = "$GITHUB_SHA"
+        }
+        verify_tag
+        prerelease=false
+        if [[ ${tag%%+*} == *-* ]]; then prerelease=true; fi
+        if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+          if [[ $draft == false ]]; then
+            mkdir existing
+            gh release download "$tag" --dir existing --pattern "snowflakes.zip"
+            for asset in snowflakes.zip; do
+              cmp "$asset" "existing/$(basename "$asset")"
+            done
+            exit 0
+          fi
+        else
+          gh release create "$tag" --verify-tag --target "$GITHUB_SHA" --draft --generate-notes --prerelease="$prerelease"
+        fi
+        gh release upload "$tag" snowflakes.zip --clobber
+        verify_tag
+        gh release edit "$tag" --verify-tag --target "$GITHUB_SHA" --prerelease="$prerelease" --draft=false

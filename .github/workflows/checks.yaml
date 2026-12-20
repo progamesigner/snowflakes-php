@@ -1,0 +1,53 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches:
+    - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - uses: progamesigner/workflow-validator-action@89f560e6e35bd742b601428af354acb453ee93d5 # v1.0.0
+    - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+      with:
+        php-version: '8.3'
+        tools: composer:v2
+    - name: Validate version
+      run: |
+        test "$(wc -l < VERSION)" -eq 1
+        number='(0|[1-9][0-9]*)'
+        part="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+        pattern="^$number[.]$number[.]$number(-$part([.]$part)*)?"
+        build='[0-9A-Za-z-]+'
+        pattern+="([+]$build([.]$build)*)?$"
+        version=$(cat VERSION)
+        [[ $version =~ $pattern ]] || { echo "Invalid product version"; exit 1; }
+    - name: Test and package
+      run: |
+        composer validate --strict
+        for file in src/*.php; do php -l "$file"; done
+        git archive --format=zip -o snowflakes.zip HEAD VERSION composer.json src README.md LICENSE
+        unzip -q snowflakes.zip -d package
+        cd package
+        composer dump-autoload --strict-psr --optimize
+        php -r '
+          require "vendor/autoload.php";
+          $node = new ProGameSigner\Snowflakes\Node(1);
+          $hex = $node->next()->toString();
+          if (strlen($hex) !== 32 || $node->hex2snowflake($hex)->toString() !== $hex) exit(1);
+        '
