@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+    - '**'
+    tags:
+    - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+      with:
+        php-version: '8.3'
+        tools: composer:v2
+    - name: Validate version
+      if: github.ref_type == 'tag'
+      run: |
+        number='(0|[1-9][0-9]*)'
+        part="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+        pattern="^v$number[.]$number[.]$number(-$part([.]$part)*)?"
+        build='[0-9A-Za-z-]+'
+        pattern+="([+]$build([.]$build)*)?$"
+        [[ $GITHUB_REF_NAME =~ $pattern ]] || { echo "Invalid version tag"; exit 1; }
+    - name: Test and package
+      run: |
+        composer validate --strict
+        for file in src/*.php; do php -l "$file"; done
+        git archive --format=zip -o snowflakes.zip HEAD composer.json src README.md LICENSE
+        unzip -q snowflakes.zip -d package
+        cd package
+        composer dump-autoload --strict-psr --optimize
+        php -r '
+          require "vendor/autoload.php";
+          $node = new ProGameSigner\Snowflakes\Node(1);
+          $hex = $node->next()->toString();
+          if (strlen($hex) !== 32 || $node->hex2snowflake($hex)->toString() !== $hex) exit(1);
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: github.ref_type == 'tag'
+      with:
+        name: package
+        path: snowflakes.zip
+        if-no-files-found: error
+        overwrite: true
+
+  release:
+    needs: check
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: package
+        path: dist
+    - name: Publish GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        tag=$GITHUB_REF_NAME
+        verify_tag() {
+          git fetch --no-tags --depth=1 origin "refs/tags/$tag"
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$GITHUB_SHA" ]] || {
+            echo "Tag moved since checks ran"
+            exit 1
+          }
+        }
+        verify_tag
+        prerelease=false
+        if [[ ${tag%%+*} == *-* ]]; then prerelease=true; fi
+
+        if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+          if [[ $draft == false ]]; then exit 0; fi
+        else
+          gh release create "$tag" --verify-tag --target "$GITHUB_SHA" --draft --generate-notes
+        fi
+        gh release upload "$tag" dist/snowflakes.zip --clobber
+        verify_tag
+        gh release edit "$tag" --verify-tag --target "$GITHUB_SHA" --prerelease="$prerelease" --draft=false
